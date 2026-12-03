@@ -108,6 +108,8 @@ function createWindow() {
       if (choice === 0) {
         isForceQuit = true;
         mainWindow.close();
+      } else {
+        restoreMainWindowFocus();
       }
     }
   });
@@ -479,7 +481,32 @@ ipcMain.handle('python:stdin', async (event, text) => {
   return { success: false, error: 'ไม่มีโปรแกรมที่กำลังทำงานอยู่' };
 });
 
-// IPC Handler: File Dialogs
+function restoreMainWindowFocus() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+    mainWindow.webContents.focus();
+  }
+}
+
+// IPC Handler: File Dialogs & Confirmations
+ipcMain.handle('dialog:confirm-close-tab', async (event, tabTitle = 'ไฟล์') => {
+  if (!mainWindow || mainWindow.isDestroyed()) return true;
+
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'warning',
+    buttons: ['ปิดแท็บ (ไม่บันทึก)', 'ยกเลิก'],
+    defaultId: 1,
+    cancelId: 1,
+    title: `${APP_PRODUCT_NAME} - ยืนยันการปิดแท็บ`,
+    message: `ไฟล์ "${tabTitle}" ยังไม่ได้บันทึก ต้องการปิดหรือไม่?`,
+    detail: 'หากปิดแท็บนี้ การแก้ไขที่ยังไม่ได้บันทึกจะสูญหาย'
+  });
+
+  restoreMainWindowFocus();
+  return response === 0;
+});
+
 ipcMain.handle('dialog:open-file', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     title: 'เปิดไฟล์โค้ด',
@@ -490,6 +517,8 @@ ipcMain.handle('dialog:open-file', async () => {
     ],
     properties: ['openFile', 'multiSelections']
   });
+
+  restoreMainWindowFocus();
 
   if (result.canceled || result.filePaths.length === 0) {
     return null;
@@ -517,6 +546,8 @@ ipcMain.handle('dialog:save-file', async (event, defaultName = 'main.pyknw') => 
       { name: 'ไฟล์ทั้งหมด (*.*)', extensions: ['*'] }
     ]
   });
+
+  restoreMainWindowFocus();
 
   if (result.canceled || !result.filePath) {
     return null;

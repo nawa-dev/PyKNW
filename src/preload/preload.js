@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('pyknwAPI', {
   openFile: () => ipcRenderer.invoke('dialog:open-file'),
   saveFile: (filePath, content) => ipcRenderer.invoke('fs:save-file', { filePath, content }),
   saveFileDialog: (defaultName) => ipcRenderer.invoke('dialog:save-file', defaultName),
+  confirmCloseTab: (tabTitle) => ipcRenderer.invoke('dialog:confirm-close-tab', tabTitle),
   onFileOpenedByOS: (callback) => {
     ipcRenderer.on('app:open-file', (event, data) => callback(data));
   },

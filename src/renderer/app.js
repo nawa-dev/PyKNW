@@ -309,20 +309,37 @@ function updateTamperStatus() {
   if (editor) editor.layout();
 }
 
-function closeTab(tabId, e) {
+let isConfirmingTabClose = false;
+
+async function closeTab(tabId, e) {
   if (e) e.stopPropagation();
 
-  const tabIndex = tabs.findIndex(t => t.id === tabId);
-  if (tabIndex === -1) return;
+  const initialIndex = tabs.findIndex(t => t.id === tabId);
+  if (initialIndex === -1) return;
 
-  const tab = tabs[tabIndex];
+  const tab = tabs[initialIndex];
   if (tab.isDirty) {
-    if (!confirm(`ไฟล์ "${tab.title}" ยังไม่ได้บันทึก ต้องการปิดหรือไม่?`)) {
+    if (isConfirmingTabClose) return;
+    isConfirmingTabClose = true;
+    let confirmed = true;
+    try {
+      if (window.pyknwAPI && window.pyknwAPI.confirmCloseTab) {
+        confirmed = await window.pyknwAPI.confirmCloseTab(tab.title);
+      }
+    } finally {
+      isConfirmingTabClose = false;
+    }
+
+    if (!confirmed) {
+      if (editor) editor.focus();
       return;
     }
   }
 
-  tab.model.dispose();
+  const tabIndex = tabs.findIndex(t => t.id === tabId);
+  if (tabIndex === -1) return;
+
+  tabs[tabIndex].model.dispose();
   tabs.splice(tabIndex, 1);
 
   if (tabs.length === 0) {
@@ -335,6 +352,7 @@ function closeTab(tabId, e) {
     switchTab(tabs[nextIndex].id);
   } else {
     renderTabs();
+    if (editor) editor.focus();
   }
 }
 
@@ -1594,6 +1612,26 @@ if (btnConsoleZoomOut) btnConsoleZoomOut.addEventListener('click', zoomConsoleOu
 const editorContainer = document.getElementById('editorContainer');
 let editorWheelDelta = 0;
 const WHEEL_SENSITIVITY = 40;
+
+// Ensure clicking editor area always restores keyboard focus to Monaco
+editorContainer.addEventListener('mousedown', () => {
+  if (editor && !editor.hasTextFocus()) {
+    setTimeout(() => {
+      if (editor && !editor.hasWidgetFocus()) {
+        editor.focus();
+      }
+    }, 0);
+  }
+});
+
+// Restore editor focus when window regains OS focus (if no modal or console input is active)
+window.addEventListener('focus', () => {
+  const isModalOpen = updateModalBackdrop && updateModalBackdrop.style.display === 'flex';
+  const isConsoleFocused = consoleInput && document.activeElement === consoleInput;
+  if (!isModalOpen && !isConsoleFocused && editor && (!document.activeElement || document.activeElement === document.body)) {
+    editor.focus();
+  }
+});
 
 editorContainer.addEventListener('wheel', (e) => {
   if (e.ctrlKey) {
