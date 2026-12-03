@@ -1765,7 +1765,7 @@ if (window.pyknwAPI) {
 
   if (window.pyknwAPI.onUpdateDownloadComplete) {
     window.pyknwAPI.onUpdateDownloadComplete(() => {
-      updateProgressStatus.textContent = 'ดาวน์โหลดเสร็จสมบูรณ์! กำลังเริ่มการติดตั้ง...';
+      updateProgressStatus.textContent = 'ดาวน์โหลดเสร็จสมบูรณ์! กำลังติดตั้งอัตโนมัติและเปิดโปรแกรมใหม่...';
       updateProgressPercent.textContent = '100%';
       updateProgressBarFill.style.width = '100%';
     });

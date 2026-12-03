@@ -180,29 +180,73 @@ async function renameWithRetry(srcPath, destPath, retries = 5, delayMs = 300) {
 }
 
 /**
- * Launch downloaded installer reliably on Windows (handles UAC & SmartScreen)
+ * Escape single quotes for PowerShell single-quoted string literals
+ */
+function escapePsSingleQuote(str) {
+  return String(str || '').replace(/'/g, "''");
+}
+
+/**
+ * Launch downloaded NSIS installer silently (/S) after app exits, then relaunch app
  */
 async function launchInstaller(installerPath) {
-  // Primary: shell.openPath uses ShellExecuteExW on Windows, supporting UAC prompts cleanly
+  if (process.platform === 'win32') {
+    const safeInstaller = escapePsSingleQuote(installerPath);
+    const shouldRelaunch = app.isPackaged;
+    const safeExe = escapePsSingleQuote(app.getPath('exe'));
+
+    const psCommands = [
+      'Start-Sleep -Milliseconds 1500',
+      `$p = Start-Process -FilePath '${safeInstaller}' -ArgumentList '/S' -Wait -PassThru`,
+      shouldRelaunch ? `if ($p.ExitCode -eq 0 -and (Test-Path '${safeExe}')) { Start-Process -FilePath '${safeExe}' }` : ''
+    ].filter(Boolean).join('; ');
+
+    try {
+      await new Promise((resolve, reject) => {
+        const helper = spawn('powershell.exe', [
+          '-NoProfile',
+          '-ExecutionPolicy', 'Bypass',
+          '-WindowStyle', 'Hidden',
+          '-Command', psCommands
+        ], {
+          detached: true,
+          stdio: 'ignore',
+          windowsHide: true
+        });
+
+        const onError = (err) => reject(err);
+        helper.once('error', onError);
+
+        setTimeout(() => {
+          helper.removeListener('error', onError);
+          helper.unref();
+          resolve();
+        }, 300);
+      });
+      return;
+    } catch (psErr) {
+      // Fallback below if PowerShell is unavailable/blocked
+      console.warn('PowerShell silent update helper failed, falling back:', psErr);
+    }
+  }
+
+  // Fallback: standard installer launch via shell.openPath
   const openError = await shell.openPath(installerPath);
   if (!openError) {
     return;
   }
 
-  // Fallback: spawn detached process with proper async error listener
+  // Final fallback: direct spawn
   await new Promise((resolve, reject) => {
     try {
-      const installerProcess = spawn(installerPath, [], {
+      const installerProcess = spawn(installerPath, ['/S'], {
         detached: true,
         stdio: 'ignore'
       });
 
-      const onError = (err) => {
-        reject(err);
-      };
-
+      const onError = (err) => reject(err);
       installerProcess.once('error', onError);
-      // If spawn does not emit error synchronously/immediately on next tick, consider launched
+
       setTimeout(() => {
         installerProcess.removeListener('error', onError);
         installerProcess.unref();
