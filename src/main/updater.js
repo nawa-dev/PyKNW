@@ -191,6 +191,19 @@ function escapePsSingleQuote(str) {
 }
 
 /**
+ * Determine NSIS install scope argument (/currentuser vs /allusers) for silent update
+ */
+function getNsisScopeArg(exePath) {
+  const normalized = String(exePath || '').toLowerCase();
+  const programFiles = (process.env.ProgramFiles || 'C:\\Program Files').toLowerCase();
+  const programFilesX86 = (process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)').toLowerCase();
+  if (normalized.startsWith(programFiles) || normalized.startsWith(programFilesX86)) {
+    return '/allusers';
+  }
+  return '/currentuser';
+}
+
+/**
  * Launch downloaded NSIS installer silently (/S) after app exits, then relaunch app
  */
 async function launchInstaller(installerPath, options = {}) {
@@ -198,13 +211,24 @@ async function launchInstaller(installerPath, options = {}) {
   if (process.platform === 'win32') {
     const safeInstaller = escapePsSingleQuote(installerPath);
     const shouldRelaunch = relaunch && app.isPackaged;
-    const safeExe = escapePsSingleQuote(app.getPath('exe'));
+    const exePath = app.getPath('exe');
+    const safeExe = escapePsSingleQuote(exePath);
+    const scopeArg = getNsisScopeArg(exePath);
+    const safeLog = escapePsSingleQuote(path.join(path.dirname(installerPath), 'update.log'));
+
+    const postInstallCmd = shouldRelaunch
+      ? `if ($p.ExitCode -ne 0) { Start-Process -FilePath '${safeInstaller}' } elseif (Test-Path '${safeExe}') { Start-Process -FilePath '${safeExe}' }`
+      : `if ($p.ExitCode -ne 0) { Start-Process -FilePath '${safeInstaller}' }`;
 
     const psCommands = [
-      'Start-Sleep -Milliseconds 1500',
-      `$p = Start-Process -FilePath '${safeInstaller}' -ArgumentList '/S' -Wait -PassThru`,
-      shouldRelaunch ? `if ($p.ExitCode -eq 0 -and (Test-Path '${safeExe}')) { Start-Process -FilePath '${safeExe}' }` : ''
-    ].filter(Boolean).join('; ');
+      `"[$(Get-Date -Format 's')] Waiting for PID ${process.pid} to exit..." | Out-File -FilePath '${safeLog}' -Encoding utf8`,
+      `try { Wait-Process -Id ${process.pid} -Timeout 15 -ErrorAction SilentlyContinue } catch {}`,
+      'Start-Sleep -Milliseconds 600',
+      `"[$(Get-Date -Format 's')] Running silent installer (${scopeArg})..." | Out-File -FilePath '${safeLog}' -Append -Encoding utf8`,
+      `$p = Start-Process -FilePath '${safeInstaller}' -ArgumentList '/S','${scopeArg}' -Wait -PassThru`,
+      `"[$(Get-Date -Format 's')] Installer ExitCode: $($p.ExitCode)" | Out-File -FilePath '${safeLog}' -Append -Encoding utf8`,
+      postInstallCmd
+    ].join('; ');
 
     try {
       await new Promise((resolve, reject) => {
@@ -411,6 +435,7 @@ async function downloadAndInstall(mainWindow, updateInfo, options = {}) {
     await launchInstaller(finalFilePath, { relaunch: options.relaunch });
     setTimeout(() => {
       app.quit();
+      setTimeout(() => app.exit(0), 1000);
     }, 300);
     return true;
   } catch (launchErr) {
