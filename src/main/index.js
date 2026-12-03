@@ -3,7 +3,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
 const os = require('os');
-const { setupAutoUpdater } = require('./updater');
+const { setupAutoUpdater, runCliAutoUpdate } = require('./updater');
 const { packContainer, unpackContainer } = require('./security');
 const pkg = require('../../package.json');
 const APP_PRODUCT_NAME = pkg.productName || (pkg.build && pkg.build.productName) || pkg.name || 'KNW-Py';
@@ -143,6 +143,10 @@ function createWindow() {
   });
 }
 
+function hasCliUpdateFlag(argv = []) {
+  return argv.includes('--update') || argv.includes('--auto-update');
+}
+
 // Single instance lock
 const gotTheLock = app.requestSingleInstanceLock();
 
@@ -150,6 +154,11 @@ if (!gotTheLock) {
   app.quit();
 } else {
   app.on('second-instance', (event, commandLine) => {
+    if (hasCliUpdateFlag(commandLine)) {
+      runCliAutoUpdate({ relaunch: commandLine.includes('--relaunch') });
+      return;
+    }
+
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
@@ -170,6 +179,11 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(() => {
+    if (hasCliUpdateFlag(process.argv)) {
+      runCliAutoUpdate({ relaunch: process.argv.includes('--relaunch') });
+      return;
+    }
+
     if (session && session.defaultSession) {
       session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
         if (permission === 'clipboard-read' || permission === 'clipboard-sanitized-write') {

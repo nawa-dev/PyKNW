@@ -97,7 +97,7 @@ async function checkForUpdates(mainWindow, isManual = false) {
           message: 'ยังไม่มีประวัติการปล่อยเวอร์ชัน (Release) บน GitHub'
         });
       }
-      return;
+      return null;
     }
 
     if (res.statusCode !== 200) {
@@ -136,6 +136,7 @@ async function checkForUpdates(mainWindow, isManual = false) {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:available', updateInfo);
       }
+      return updateInfo;
     } else {
       if (isManual && mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('update:latest', {
@@ -143,6 +144,7 @@ async function checkForUpdates(mainWindow, isManual = false) {
           message: 'คุณกำลังใช้งานเวอร์ชันล่าสุดแล้ว'
         });
       }
+      return { hasUpdate: false, currentVersion };
     }
   } catch (err) {
     if (isManual && mainWindow && !mainWindow.isDestroyed()) {
@@ -150,6 +152,8 @@ async function checkForUpdates(mainWindow, isManual = false) {
         message: `ไม่สามารถตรวจสอบการอัปเดตได้: ${err.message}`
       });
     }
+    if (!mainWindow) throw err;
+    return null;
   }
 }
 
@@ -189,10 +193,11 @@ function escapePsSingleQuote(str) {
 /**
  * Launch downloaded NSIS installer silently (/S) after app exits, then relaunch app
  */
-async function launchInstaller(installerPath) {
+async function launchInstaller(installerPath, options = {}) {
+  const relaunch = options.relaunch !== undefined ? Boolean(options.relaunch) : app.isPackaged;
   if (process.platform === 'win32') {
     const safeInstaller = escapePsSingleQuote(installerPath);
-    const shouldRelaunch = app.isPackaged;
+    const shouldRelaunch = relaunch && app.isPackaged;
     const safeExe = escapePsSingleQuote(app.getPath('exe'));
 
     const psCommands = [
@@ -261,7 +266,7 @@ async function launchInstaller(installerPath) {
 /**
  * Download installer file and run it
  */
-async function downloadAndInstall(mainWindow, updateInfo) {
+async function downloadAndInstall(mainWindow, updateInfo, options = {}) {
   if (!updateInfo || !updateInfo.downloadUrl) {
     throw new Error('ไม่พบลิงก์สำหรับดาวน์โหลดไฟล์');
   }
@@ -397,11 +402,13 @@ async function downloadAndInstall(mainWindow, updateInfo) {
     mainWindow.webContents.send('update:download-complete');
   }
 
-  // Brief pause so user sees 100% completion, then launch installer and quit
-  await new Promise(r => setTimeout(r, 800));
+  // Brief pause so user sees 100% completion (skipped in headless CLI mode), then launch installer and quit
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    await new Promise(r => setTimeout(r, 800));
+  }
 
   try {
-    await launchInstaller(finalFilePath);
+    await launchInstaller(finalFilePath, { relaunch: options.relaunch });
     setTimeout(() => {
       app.quit();
     }, 300);
@@ -496,7 +503,38 @@ function setupAutoUpdater(mainWindow) {
   }, 3000);
 }
 
+/**
+ * Run headless CLI auto-update (for Veyon / lab deployment via --update)
+ */
+async function runCliAutoUpdate(options = {}) {
+  const relaunch = Boolean(options.relaunch);
+  try {
+    console.log(`[${APP_PRODUCT_NAME}] Checking for updates (current: v${app.getVersion()})...`);
+    const updateInfo = await checkForUpdates(null, false);
+
+    if (!updateInfo || !updateInfo.hasUpdate) {
+      console.log(`[${APP_PRODUCT_NAME}] Already up to date (v${app.getVersion()}).`);
+      app.exit(0);
+      return;
+    }
+
+    if (!updateInfo.isDirectInstaller || !updateInfo.downloadUrl) {
+      console.error(`[${APP_PRODUCT_NAME}] Update v${updateInfo.newVersion} found, but no .exe installer asset is attached.`);
+      app.exit(1);
+      return;
+    }
+
+    console.log(`[${APP_PRODUCT_NAME}] Downloading v${updateInfo.newVersion} (${updateInfo.assetName})...`);
+    await downloadAndInstall(null, updateInfo, { relaunch });
+    console.log(`[${APP_PRODUCT_NAME}] Silent installer launched. Exiting app to complete update.`);
+  } catch (err) {
+    console.error(`[${APP_PRODUCT_NAME}] CLI auto-update failed:`, err.message);
+    app.exit(1);
+  }
+}
+
 module.exports = {
   setupAutoUpdater,
-  checkForUpdates
+  checkForUpdates,
+  runCliAutoUpdate
 };

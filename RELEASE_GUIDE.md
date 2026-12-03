@@ -136,6 +136,20 @@ npm run release -- --dry-run
 
 ---
 
+## การอัปเดตทั้งห้องคอมพิวเตอร์ผ่าน CLI / Veyon (ไม่ต้องเปิดหน้าต่างแอป)
+
+สำหรับผู้ดูแลห้องคอมพิวเตอร์ที่ใช้ **Veyon** (ฟังก์ชัน **Run program / Start application**) สามารถสั่งให้เครื่องลูกทุกเครื่องอัปเดตตัวเองแบบเงียบ (Headless) ได้โดยไม่ต้องเปิดหน้าต่างโปรแกรมให้เด็กเห็น:
+
+- **คำสั่งสำหรับ Veyon (`cmd`):**
+  ```cmd
+  cmd /c if exist "%LocalAppData%\Programs\KNW-Py\KNW-Py.exe" ("%LocalAppData%\Programs\KNW-Py\KNW-Py.exe" --update) else ("C:\Program Files\KNW-Py\KNW-Py.exe" --update)
+  ```
+- **ตัวเลือกเสริม (Flags):**
+  - `--update` หรือ `--auto-update` : ตรวจเช็กเวอร์ชันล่าสุด ดาวน์โหลด ติดตั้งเงียบ (`/S`) แล้วปิดตัวเอง (ไม่ออกหน้าต่างโปรแกรม)
+  - `--update --relaunch` : เหมือนด้านบน แต่เมื่ออัปเดตเสร็จจะเปิดโปรแกรม **KNW-Py** ขึ้นมาให้ทันที (เหมาะสำหรับสั่งก่อนเริ่มคาบเรียน)
+
+---
+
 ## สรุปคำสั่งแบบด่วน (Fast-Track Cheat Sheet)
 
 สำหรับการอัปเดตรอบถัดไป แค่แก้เลข `version` ใน `package.json` และอัปเดต `RELEASE_NOTES.md` แล้วคัดลอกชุดคำสั่งนี้ไปรันได้ทันทีทุกเวอร์ชัน:
