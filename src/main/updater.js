@@ -43,7 +43,7 @@ function formatBytes(bytes) {
 }
 
 /**
- * Perform HTTPS GET request with automatic redirect following
+ * Perform HTTPS GET request with automatic redirect following and timeout
  */
 function fetchWithRedirect(url, options = {}, maxRedirects = 10) {
   return new Promise((resolve, reject) => {
@@ -51,10 +51,12 @@ function fetchWithRedirect(url, options = {}, maxRedirects = 10) {
       return reject(new Error('เกิดข้อผิดพลาด: การเปลี่ยนเส้นทาง (Redirect) เกินจำนวนครั้งที่กำหนด'));
     }
 
+    const timeoutMs = options.timeout || 30000;
     const client = url.startsWith('http://') ? http : https;
     const req = client.get(url, options, (res) => {
       // Handle redirects (301, 302, 303, 307, 308)
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume(); // Drain redirect response to free socket
         let redirectUrl = res.headers.location;
         if (!redirectUrl.startsWith('http://') && !redirectUrl.startsWith('https://')) {
           const origin = new URL(url).origin;
@@ -64,6 +66,10 @@ function fetchWithRedirect(url, options = {}, maxRedirects = 10) {
       }
 
       resolve(res);
+    });
+
+    req.setTimeout(timeoutMs, () => {
+      req.destroy(new Error('หมดเวลาการเชื่อมต่อเซิร์ฟเวอร์ (Connection Timeout)'));
     });
 
     req.on('error', reject);
@@ -148,6 +154,67 @@ async function checkForUpdates(mainWindow, isManual = false) {
 }
 
 /**
+ * Rename file with brief retries (handles temporary Windows Defender / AV file locks)
+ */
+async function renameWithRetry(srcPath, destPath, retries = 5, delayMs = 300) {
+  for (let i = 0; i < retries; i++) {
+    try {
+      if (fs.existsSync(destPath)) {
+        fs.unlinkSync(destPath);
+      }
+      fs.renameSync(srcPath, destPath);
+      return destPath;
+    } catch (err) {
+      if (i === retries - 1) {
+        // Fallback to unique filename if original target is locked by another process
+        const ext = path.extname(destPath);
+        const base = destPath.slice(0, -ext.length);
+        const fallbackPath = `${base}-${Date.now()}${ext}`;
+        fs.renameSync(srcPath, fallbackPath);
+        return fallbackPath;
+      }
+      await new Promise(r => setTimeout(r, delayMs));
+    }
+  }
+  return destPath;
+}
+
+/**
+ * Launch downloaded installer reliably on Windows (handles UAC & SmartScreen)
+ */
+async function launchInstaller(installerPath) {
+  // Primary: shell.openPath uses ShellExecuteExW on Windows, supporting UAC prompts cleanly
+  const openError = await shell.openPath(installerPath);
+  if (!openError) {
+    return;
+  }
+
+  // Fallback: spawn detached process with proper async error listener
+  await new Promise((resolve, reject) => {
+    try {
+      const installerProcess = spawn(installerPath, [], {
+        detached: true,
+        stdio: 'ignore'
+      });
+
+      const onError = (err) => {
+        reject(err);
+      };
+
+      installerProcess.once('error', onError);
+      // If spawn does not emit error synchronously/immediately on next tick, consider launched
+      setTimeout(() => {
+        installerProcess.removeListener('error', onError);
+        installerProcess.unref();
+        resolve();
+      }, 300);
+    } catch (err) {
+      reject(err);
+    }
+  });
+}
+
+/**
  * Download installer file and run it
  */
 async function downloadAndInstall(mainWindow, updateInfo) {
@@ -167,13 +234,16 @@ async function downloadAndInstall(mainWindow, updateInfo) {
   }
 
   const fileName = updateInfo.assetName || `PyKNW-Setup-${updateInfo.newVersion}.exe`;
-  const filePath = path.join(tempDir, fileName);
+  const targetFilePath = path.join(tempDir, fileName);
+  const partFilePath = path.join(tempDir, `${fileName}.${Date.now()}.part`);
 
   const res = await fetchWithRedirect(updateInfo.downloadUrl, {
-    headers: { 'User-Agent': USER_AGENT }
+    headers: { 'User-Agent': USER_AGENT },
+    timeout: 45000
   });
 
   if (res.statusCode !== 200) {
+    res.resume();
     throw new Error(`ดาวน์โหลดล้มเหลว (HTTP ${res.statusCode})`);
   }
 
@@ -181,62 +251,120 @@ async function downloadAndInstall(mainWindow, updateInfo) {
   let downloadedBytes = 0;
   let lastProgressUpdate = 0;
 
-  const fileStream = fs.createWriteStream(filePath);
+  const fileStream = fs.createWriteStream(partFilePath);
 
-  return new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    let streamEnded = false;
+    let inactivityTimer = null;
+
+    const cleanupPart = () => {
+      try {
+        if (fs.existsSync(partFilePath)) fs.unlinkSync(partFilePath);
+      } catch (e) {}
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      res.unpipe(fileStream);
+      res.destroy();
+      fileStream.destroy();
+      cleanupPart();
+      reject(err);
+    };
+
+    const resetInactivityTimer = () => {
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        fail(new Error('การดาวน์โหลดหยุดชะงัก (Download Stalled Timeout) กรุณาลองใหม่อีกครั้ง'));
+      }, 45000);
+    };
+
+    resetInactivityTimer();
+
     res.on('data', (chunk) => {
+      resetInactivityTimer();
       downloadedBytes += chunk.length;
-      fileStream.write(chunk);
 
       const now = Date.now();
       // Throttle IPC events to every 100ms
-      if (now - lastProgressUpdate > 100 || downloadedBytes === totalBytes) {
+      if (now - lastProgressUpdate > 100 || (totalBytes > 0 && downloadedBytes >= totalBytes)) {
         lastProgressUpdate = now;
         const percent = totalBytes > 0 ? Math.min(100, Math.floor((downloadedBytes / totalBytes) * 100)) : 0;
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send('update:download-progress', {
             percent,
             downloaded: formatBytes(downloadedBytes),
-            total: formatBytes(totalBytes)
+            total: totalBytes > 0 ? formatBytes(totalBytes) : formatBytes(downloadedBytes)
           });
         }
       }
     });
 
     res.on('end', () => {
-      fileStream.end(async () => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send('update:download-complete');
-        }
+      streamEnded = true;
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+    });
 
-        // Wait a short delay for user feedback, then launch installer and exit app
-        setTimeout(() => {
-          try {
-            const installerProcess = spawn(filePath, [], {
-              detached: true,
-              stdio: 'ignore'
-            });
-            installerProcess.unref();
-            app.quit();
-          } catch (launchErr) {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send('update:error', {
-                message: `ไม่สามารถเริ่มไฟล์ติดตั้งได้: ${launchErr.message}`
-              });
-            }
-          }
-        }, 1200);
+    res.on('aborted', () => {
+      fail(new Error('การเชื่อมต่อถูกตัดกลางคันระหว่างดาวน์โหลด'));
+    });
 
-        resolve(true);
-      });
+    res.on('close', () => {
+      if (!settled && !streamEnded && !res.complete) {
+        fail(new Error('การดาวน์โหลดไม่สมบูรณ์ (Connection Closed Prematurely)'));
+      }
     });
 
     res.on('error', (err) => {
-      fileStream.close();
-      try { fs.unlinkSync(filePath); } catch (e) {}
-      reject(err);
+      fail(err);
     });
+
+    fileStream.on('error', (err) => {
+      fail(new Error(`ไม่สามารถบันทึกไฟล์ติดตั้งลงเครื่องได้: ${err.message}`));
+    });
+
+    // Wait for 'close' (not just 'finish') so Windows releases the file handle completely
+    fileStream.on('close', () => {
+      if (settled) return;
+      if (!streamEnded && totalBytes > 0 && downloadedBytes < totalBytes) {
+        fail(new Error('ไฟล์ดาวน์โหลดไม่ครบถ้วน กรุณาลองใหม่อีกครั้ง'));
+        return;
+      }
+      settled = true;
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      resolve();
+    });
+
+    res.pipe(fileStream);
   });
+
+  // Rename .part to final .exe (with retry for Windows Defender scan)
+  const finalFilePath = await renameWithRetry(partFilePath, targetFilePath);
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update:download-progress', {
+      percent: 100,
+      downloaded: totalBytes > 0 ? formatBytes(totalBytes) : formatBytes(downloadedBytes),
+      total: totalBytes > 0 ? formatBytes(totalBytes) : formatBytes(downloadedBytes)
+    });
+    mainWindow.webContents.send('update:download-complete');
+  }
+
+  // Brief pause so user sees 100% completion, then launch installer and quit
+  await new Promise(r => setTimeout(r, 800));
+
+  try {
+    await launchInstaller(finalFilePath);
+    setTimeout(() => {
+      app.quit();
+    }, 300);
+    return true;
+  } catch (launchErr) {
+    throw new Error(`ไม่สามารถเริ่มไฟล์ติดตั้งได้: ${launchErr.message}`);
+  }
 }
 
 /**

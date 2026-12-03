@@ -1709,6 +1709,16 @@ function dismissUpdateModal() {
   }
 }
 
+function resetUpdateUIOnError(message) {
+  isUpdatingNow = false;
+  btnUpdateLater.disabled = false;
+  btnUpdateNow.disabled = false;
+  btnUpdateNow.innerHTML = `<span>ลองใหม่อีกครั้ง</span>`;
+  if (updateProgressStatus) {
+    updateProgressStatus.textContent = message || 'เกิดข้อผิดพลาดในการอัปเดต';
+  }
+}
+
 async function startUpdateProcess() {
   if (!availableUpdateInfo || isUpdatingNow) return;
 
@@ -1721,6 +1731,7 @@ async function startUpdateProcess() {
 
   isUpdatingNow = true;
   updateProgressSection.style.display = 'flex';
+  updateProgressStatus.textContent = 'กำลังดาวน์โหลดไฟล์ติดตั้ง...';
   btnUpdateLater.disabled = true;
   btnUpdateNow.disabled = true;
   btnUpdateNow.innerHTML = `<span>กำลังดาวน์โหลด...</span>`;
@@ -1731,10 +1742,7 @@ async function startUpdateProcess() {
       throw new Error(res?.error || 'เกิดข้อผิดพลาดในการดาวน์โหลด');
     }
   } catch (err) {
-    isUpdatingNow = false;
-    btnUpdateLater.disabled = false;
-    btnUpdateNow.disabled = false;
-    btnUpdateNow.innerHTML = `<span>ลองใหม่อีกครั้ง</span>`;
+    resetUpdateUIOnError(`การอัปเดตล้มเหลว: ${err.message}`);
     showToast(`การอัปเดตล้มเหลว: ${err.message}`, 'warning', 4000);
   }
 }
@@ -1765,6 +1773,7 @@ if (window.pyknwAPI) {
 
   if (window.pyknwAPI.onUpdateError) {
     window.pyknwAPI.onUpdateError(({ message }) => {
+      resetUpdateUIOnError(message);
       showToast(message, 'warning', 4000);
     });
   }
